@@ -117,7 +117,7 @@ function baseState() {
 function otherSetup(s) {
   const o = '\n\n{{studio.owner}}';
   s.settings.stages = [{ id: 'inquiry', name: 'Applied', kind: 'lead' }, { id: 'responded', name: 'Contacted', kind: 'lead' }, { id: 'consult', name: 'Call booked', kind: 'lead' }, { id: 'noshow', name: 'No-show or canceled', kind: 'lead', side: true }, { id: 'showed', name: 'Showed up', kind: 'lead' }, { id: 'proposal', name: 'Offer sent', kind: 'lead' }, { id: 'signed', name: 'Agreement signed', kind: 'lead' }, { id: 'booked', name: 'Closed', kind: 'booked' }, { id: 'editing', name: 'In progress', kind: 'booked' }, { id: 'delivered', name: 'Completed', kind: 'done' }];
-  s.settings.sources = ['Instagram', 'Meta ads', 'YouTube', 'Google', 'Referral', 'Email list', 'Website form', 'Booking page', 'Other'];
+  s.settings.sources = ['Instagram', 'Meta ads', 'YouTube', 'Google', 'Vendor referral', 'Referral', 'Email list', 'Website form', 'Booking page', 'Other'];
   s.settings.expenseCats = ['Advertising', 'Software', 'Contractors', 'Team', 'Travel', 'Education', 'Equipment', 'Insurance', 'Other'];
   s.settings.deliverables = [{ name: 'Kickoff call', days: 3, svc: 'any' }, { name: 'First check-in', days: 14, svc: 'any' }, { name: 'Ask for a review', days: 45, svc: 'any' }];
   s.settings.sessionTypes = [{ id: 'st1', slug: 'intro-call', kind: 'one', name: 'Intro call', duration: 30, buffer: 15, location: 'Video call', desc: 'A short call about where you are, where you want to be, and whether we can help.' }, { id: 'st2', slug: 'kickoff-call', kind: 'one', name: 'Kickoff call', duration: 45, buffer: 15, location: 'Video call', desc: 'We set the plan and the first steps together.' }];
@@ -212,7 +212,7 @@ function addSampleClients() {
     sendProposal(pr, { ts: isoAgo(bookedAgo + 3), silent: true }); pr.viewedAt = isoAgo(bookedAgo + 2);
     selectProposal(pr, pkId, addons, { ts });
     const c = S.contracts.find(x => x.id === pr.contractId), inv = S.invoices.find(x => x.id === pr.invoiceId);
-    inv.viewedAt = ts; signContract(c, { name: contactOf(p).name, mode: 'typed' }, { ts, silent: true }); countersign(c, { ts });
+    inv.viewedAt = ts; (c.signers || []).slice().forEach(g => signContract(c, { name: g.name, mode: 'typed', signerId: g.id }, { ts, silent: true })); countersign(c, { ts });
     inv.schedule.forEach((part, i) => { part.rem = { soon: true, late: !o.lateReminder }; if (i < paidParts) payPart(inv, part.id, { ts: i === 0 ? ts : noon(part.due), method: i === 0 ? 'Card (test mode)' : (i % 2 ? 'Bank transfer' : 'Card (test mode)'), silent: true }); });
     p.bookedAt = ts; p.stage = o.stage || 'booked'; p.stageAt = ts; p.team = o.team || ['tm1']; ensureDeliverables(p);
     (o.done || []).forEach(n => { const d = p.deliverables.find(x => x.name === n); if (d) { d.done = true; d.doneAt = noon(d.due); } });
@@ -230,7 +230,7 @@ function addSampleClients() {
   const pr5 = newProposal(l5, { packageIds: ['pk2', 'pk3'], addonIds: ['ad1', 'ad3', 'ad4'], ts: isoAgo(2) }); sendProposal(pr5, { ts: isoAgo(2), silent: true }); pr5.viewedAt = isoAgo(1, 5); pr5.status = 'viewed';
   const pr6 = newProposal(l6, { packageIds: ['pk4', 'pk5'], addonIds: ['ad5', 'ad7'], contractTplId: 'ct2', ts: isoAgo(6) }); sendProposal(pr6, { ts: isoAgo(6), silent: true });
   const pr7 = newProposal(l7, { packageIds: ['pk5'], addonIds: ['ad1', 'ad6'], contractTplId: 'ct2', ts: isoAgo(5) }); sendProposal(pr7, { ts: isoAgo(5), silent: true }); pr7.viewedAt = isoAgo(4);
-  selectProposal(pr7, 'pk5', ['ad1'], { ts: isoAgo(1) }); signContract(S.contracts.find(c => c.id === pr7.contractId), { name: 'Grace Howard', mode: 'typed' }, { ts: isoAgo(1), silent: true });
+  selectProposal(pr7, 'pk5', ['ad1'], { ts: isoAgo(1) }); ['Grace Howard', 'Eli Turner'].forEach(n => signContract(S.contracts.find(c => c.id === pr7.contractId), { name: n, mode: 'typed' }, { ts: isoAgo(1), silent: true }));
   S.invoices.find(i => i.id === pr7.invoiceId).schedule.forEach((x, i) => { x.rem = { soon: true }; if (!i) x.due = addDays(today(), 2); });
   // consult call tomorrow
   const tm = addDays(today(), 1); S.appts.push({ id: uid('a'), typeId: 'st1', title: 'Discovery call', projectId: l4.id, name: 'Sofia Alvarez', email: contactOf(l4).email, start: tm + 'T11:00', end: tm + 'T11:30', status: 'confirmed', notes: '', location: 'Video call' });

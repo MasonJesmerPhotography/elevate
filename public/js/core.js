@@ -5,9 +5,18 @@ const $ = (s, r = document) => r.querySelector(s);
 /* Email text carries a little markup, so one string works as plain text and as a designed email:
    **bold**, *italic*, __underline__, a line starting with "> " (a quote), [words](https://link), ![description](https://image).
    The server sends both forms (src/worker.js, sendOne). Only https images and http(s) or mailto links are let through. */
+/* Font, size and colour inside a text: {f:Georgia;s:14;c:#aa0000}words{/}. The three marks are the only ones read; anything else in braces stays as typed. */
+const FMT_RX = /\{((?:[fsc]:[\w ,#-]{1,40};?){1,3})\}|\{\/\}/g, FMT_FONTS = ['Arial', 'Helvetica', 'Verdana', 'Trebuchet MS', 'Georgia', 'Times New Roman', 'Garamond', 'Palatino', 'Courier New', 'Brush Script MT'];
+function fmtMarks(s) { let open = 0; const out = s.replace(FMT_RX, (m, x) => { if (!x) { if (!open) return ''; open--; return '</span></font>'; } const o = {}; x.split(';').forEach(y => { const i = y.indexOf(':'); if (i > 0) o[y.slice(0, i)] = y.slice(i + 1).trim(); }); const f = FMT_FONTS.includes(o.f) ? o.f : '', z = Math.round(Number(o.s) || 0), c = /^#[0-9a-f]{6}$/i.test(o.c || '') ? o.c : ''; open++; return `<font${f ? ` face="${f}"` : ''}${c ? ` color="${c}"` : ''}><span${z >= 8 && z <= 72 ? ` data-fs="${z}" style="font-size:${z}px"` : ''}>`; }); return out + '</span></font>'.repeat(open); }
+const fmtStrip = t => String(t ?? '').replace(FMT_RX, '').replace(/^(#\+ |## ?|# |~ |- )?\{al:\w+\}/gm, '$1');
+// The studio's own color; the words on it are black or white, whichever reads. mailBtnColor (below) knows the brand in the app; a sent email carries its color.
+function mailBtn(t, col, u) { const c = col || (typeof mailBtnColor === 'function' ? mailBtnColor() : '#1a1a1a'), n = parseInt(c.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; return `<a href="${u}" data-btn="${col || ''}" style="display:inline-block;padding:13px 24px;margin:6px 0;background:${c};color:${lum > 0.6 ? '#111111' : '#ffffff'};border-radius:8px;text-decoration:none;font-weight:600">${t}</a>`; }
 function emailInline(s) {   // s is already HTML-escaped
+  s = fmtMarks(s);
   const keep = [], hold = h => { keep.push(h); return '\u0001' + (keep.length - 1) + '\u0002'; }, url = '(?:(?!&quot;|&#39;|&lt;|&gt;)[^\\s<)\\u0001])+';
-  s = s.replace(new RegExp('!\\[([^\\]\\n]*)\\]\\((https:\\/\\/' + url + ')\\)', 'g'), (m, alt, u) => { const w = /^(.*)\|(\d{2,4})$/.exec(alt); return hold(`<img src="${u}" alt="${w ? w[1] : alt}"${w ? ` width="${w[2]}"` : ''} style="max-width:100%;height:auto;border:0">`); });
+  s = s.replace(new RegExp('!\\[([^\\]\\n]*)\\]\\((https:\\/\\/' + url + ')\\)', 'g'), (m, alt, u) => { const w = /^(.*)\|(\d{2,4})$/.exec(alt); return hold(`<img src="${u}" alt="${w ? w[1] : alt}"${w ? ` width="${w[2]}"` : ''} style="${w ? `width:${w[2]}px;` : ''}max-width:100%;height:auto;border:0">`); });
+  // A button: [button:Words](address), or [button:Words|#aa3322](address). In a template the address can still be a field such as {{portal.link}}.
+  s = s.replace(new RegExp('\\[button:([^\\]|\\n]+)(?:\\|(#[0-9a-fA-F]{6}))?\\]\\(((?:https?:\\/\\/|mailto:|\\{\\{)' + url + ')\\)', 'g'), (m, t, col, u) => hold(mailBtn(t.trim(), col, u)));
   s = s.replace(new RegExp('\\[([^\\]\\n]+)\\]\\(((?:https?:\\/\\/|mailto:)' + url + ')\\)', 'g'), (m, t, u) => hold(`<a href="${u}">${t}</a>`));
   s = s.replace(new RegExp('https?:\\/\\/' + url, 'g'), u => { const end = /[.,;:!?]+$/.exec(u), clean = end ? u.slice(0, -end[0].length) : u; return hold(`<a href="${clean}">${clean}</a>`) + (end ? end[0] : ''); });
   s = s.replace(/\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*/g, '<b>$1</b>').replace(/__([^_\s](?:[^\n]*?[^_\s])?)__/g, '<u>$1</u>').replace(/\*([^*\s](?:[^\n]*?[^*\s])?)\*/g, '<i>$1</i>');
@@ -17,15 +26,24 @@ function emailInline(s) {   // s is already HTML-escaped
 function emailHtml(text) {
   const E = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])), out = []; let quote = [];
   const flush = () => { if (quote.length) out.push(`<blockquote style="margin:6px 0;padding:2px 0 2px 12px;border-left:3px solid #c9c9c9;color:#555">${quote.join('<br>')}</blockquote>`); quote = []; };
-  String(text ?? '').replace(/[\u0001\u0002]/g, '').replace(/\r\n?/g, '\n').split('\n').forEach(l => { const m = /^>\s?(.*)$/.exec(l); if (m) quote.push(emailInline(E(m[1]))); else { flush(); out.push(emailInline(E(l)) + '<br>'); } });
-  flush(); return out.join('').replace(/(<br>)+$/, '');
+  String(text ?? '').replace(/[\u0001\u0002]/g, '').replace(/\r\n?/g, '\n').split('\n').forEach(l => { const m = /^>\s?(.*)$/.exec(l); if (m) quote.push(emailInline(E(m[1]))); else { flush(); const al = /^\{al:(center|right)\}(.*)$/.exec(l); out.push(al ? `<div align="${al[1]}" style="text-align:${al[1]}">${emailInline(E(al[2])) || '<br>'}</div>` : emailInline(E(l.replace(/^\{al:\w+\}/, ''))) + '<br>'); } });
+  flush(); const all = out.join('').replace(/(<br>)+$/, ''), mid = all.indexOf('{mid}');
+  // Everything after {mid} is centered, with the first picture on a line of its own at the top.
+  if (mid >= 0) { const rest = all.slice(mid + 5).replace(/^(<br>)+/, ''), pic = /<img [^>]*>/.exec(rest); return all.slice(0, mid) + `<table width="100%" cellpadding="0" cellspacing="0" border="0" data-mid="1"><tr><td align="center" style="text-align:center">${pic ? pic[0] + '<br>' + rest.replace(pic[0], '').replace(/^(<br>)+/, '') : rest}</td></tr></table>`; }
+  const at = all.indexOf('{side}'); if (at < 0) return all;
+  // Side by side: the first picture after {side} goes on the left, the words after it on the right. A table, because mail apps ignore anything newer.
+  const rest = all.slice(at + 6).replace(/^(<br>)+/, ''), img = /<img [^>]*>/.exec(rest); if (!img) return all.slice(0, at) + rest;
+  return all.slice(0, at) + `<table cellpadding="0" cellspacing="0" border="0" data-side="1"><tr><td valign="middle" style="padding:0 16px 0 0">${img[0]}</td><td valign="middle">${rest.replace(img[0], '').replace(/^(<br>)+|(<br>)+$/g, '')}</td></tr></table>`;
 }
 // The same email with the markup taken out, for mail apps that show plain text.
 function emailPlain(text) {
-  return String(text ?? '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
+  return fmtStrip(text).replace(/\{(side|mid)\}\n?/g, '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => `${t.trim()}: ${u.replace(/^mailto:/, '')}`).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?\]\([^)\n]*\)/g, '$1').replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
     .replace(/\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*/g, '$1').replace(/__([^_\s](?:[^\n]*?[^_\s])?)__/g, '$1').replace(/\*([^*\s](?:[^\n]*?[^*\s])?)\*/g, '$1');
 }
 /* email-markup:end */
+const mailBtnColor = () => { try { const b = brandNow(), v = hexOf(b.accent) || hexOf((b.colors || {}).accent) || hexOf(((S.settings.custom || {}).brand || {}).accent); return v || '#1a1a1a'; } catch (e) { return '#1a1a1a'; } };
+// Before an email leaves, its buttons take the studio's color of today. A button whose address never filled in (no private page yet) becomes plain words.
+const mailBtns = t => String(t == null ? '' : t).replace(/\[button:([^\]|\n]+)(\|#[0-9a-fA-F]{6})?\]\(([^)\n]*)\)/g, (m, w, col, u) => (/^(https?:\/\/|mailto:)\S+$/.test(u.trim()) ? `[button:${w}${col || '|' + mailBtnColor()}](${u.trim()})` : w));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = (p = 'x') => p + Math.random().toString(36).slice(2, 9);
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -66,12 +84,42 @@ const myFontCss = list => (list || []).map(f => `@font-face{font-family:"${f.nam
 function myFontsOn() { if (typeof document === 'undefined') return; const css = myFontCss(myFonts()); let el = document.getElementById('my-fonts'); if (!css) { if (el) el.remove(); return; } if (!el) { el = document.createElement('style'); el.id = 'my-fonts'; document.head.appendChild(el); } if (el.textContent !== css) el.textContent = css; }
 /* A studio's own colors and fonts, laid over the theme. Text on buttons is picked for contrast, and the highlight
    color is only used for text where it stays readable. */
-function applyBrand() {
+/* What clients see can differ from what the owner works in: a dark CRM and a white client side, say.
+   studio.clientLook is the theme for client pages (empty: the same as the CRM). brand.only === 'clients' keeps the brand's colors and fonts off the CRM. */
+const clientLook = () => { const st = (S.settings && S.settings.studio) || {}; return st.clientLook || st.look || ''; };
+// The portal's design: the studio's own, with anything set for this one client laid over it.
+function portalCfg(p) {
+  const base = (S.settings.custom || {}).portal || (S.settings.studio || {}).portal || {}, o = p && p.portalLook; if (!o) return base; const out = Object.assign({}, base);
+  ['cover', 'src', 'kicker', 'title', 'note'].forEach(k => { if (o[k]) out[k] = o[k]; }); const st = {}; Object.keys(o.style || {}).forEach(k => { if (o.style[k] !== '' && o.style[k] != null) st[k] = o.style[k]; }); out.style = Object.assign({}, base.style, st); return out;
+}
+// Ready-made colors for client pages and forms: page, cards, text, buttons.
+const PALETTES = [['white', 'White', '#ffffff', '#ffffff', '#1c1c1c', '#1c1c1c'], ['cream', 'Warm beige', '#f5efe6', '#fffdf9', '#2e2823', '#8a6b4f'], ['sage', 'Sage', '#eef1ea', '#ffffff', '#27302a', '#5d7360'], ['blush', 'Blush', '#faf0ee', '#ffffff', '#3a2a2a', '#a5605c'], ['navy', 'Navy', '#f3f5f8', '#ffffff', '#15233b', '#1f3a68'], ['char', 'Charcoal', '#1a1a1a', '#262626', '#f4f1ea', '#e6d3b3']];
+/* The studio's brand is set once (Customize, Brand) and offered first wherever colors are picked, with any looks saved beside it.
+   Each is a color set like the ones above, with its two fonts added: page, cards, text, buttons, heading font, text font. */
+const hexOf = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : ''), brandNow = () => { try { return (S.settings.custom || {}).brand || (S.settings.studio || {}).brand || {}; } catch (e) { return {}; } };
+const hexLum = h => { const n = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))); return 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2]; };
+const hexMix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) + (parseInt(b.slice(i, i + 2), 16) - parseInt(a.slice(i, i + 2), 16)) * t).toString(16).padStart(2, '0')).join('');
+const BRAND_KEYS = ['accent', 'bg', 'surface', 'ink', 'headFont', 'font'], brandSet = b => BRAND_KEYS.some(k => b && b[k]);
+function brandPal(b, id, name) { const bg = hexOf(b.bg) || '#ffffff', card = hexOf(b.surface) || (hexLum(bg) > 0.4 ? '#ffffff' : hexMix(bg, '#ffffff', 0.08)), ink = hexOf(b.ink) || (hexLum(card) > 0.4 ? '#1c1c1c' : '#f6f6f6'); return [id, name, bg, card, ink, hexOf(b.accent) || ink, b.headFont || '', b.font || '']; }
+const savedBrands = () => { try { return ((S.settings.custom || {}).brands || []).filter(b => b && b.id); } catch (e) { return []; } };
+const pals = () => (brandSet(brandNow()) ? [brandPal(brandNow(), 'brand', 'My brand')] : []).concat(savedBrands().map(b => brandPal(b, 'b:' + b.id, b.name || 'My look')), PALETTES);
+// A form that follows the brand: only what the brand sets, under whatever the form itself changes. Off until the owner asks for it, so a form that is already live never changes by itself.
+function brandForm() {
+  const b = brandNow(); if (b.forms !== 'on' || !brandSet(b)) return {}; const o = {}; if (b.headFont) o.headFont = b.headFont; if (b.font) o.font = b.font;
+  if (hexOf(b.bg) || hexOf(b.surface) || hexOf(b.ink)) { const x = brandPal(b); Object.assign(o, { pageBg: x[2], formBg: x[3], text: x[4], label: x[4], muted: hexMix(x[4], x[3], 0.35), fieldBg: x[3], fieldBorder: hexMix(x[4], x[3], 0.72), fieldText: x[4] }); }
+  if (hexOf(b.accent)) Object.assign(o, { accent: b.accent, btnBg: b.accent, btnText: hexLum(b.accent) > 0.4 ? '#111111' : '#ffffff' }); return o;
+}
+const palTiles = (act, on) => `<div class="pals">${pals().map(x => `<button type="button" class="pal${on === x[0] ? ' on' : ''}" data-act="${act}" data-k="${x[0]}" aria-pressed="${on === x[0]}"><span class="pal-sw" style="background:${x[2]}"><i style="background:${x[3]};color:${x[4]}">Aa</i><u style="background:${x[5]}"></u></span>${x[1]}</button>`).join('')}</div>`;
+const palOf = st => (pals().find(x => st && st.bg === x[2] && st.card === x[3] && st.ink === x[4] && st.accent === x[5]) || [''])[0];
+const onClientPage = () => typeof document !== 'undefined' && !!document.body && document.body.classList.contains('public');
+function applyBrand(asClient) {
   if (typeof document === 'undefined') return; const st = document.documentElement.style; let has = null; try { has = S && S.settings; } catch (e) { has = null; }   // runs once before the data exists
-  const b = (has && ((S.settings.custom || {}).brand || (S.settings.studio || {}).brand)) || {}, hex = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : '');
+  const b0 = (has && ((S.settings.custom || {}).brand || (S.settings.studio || {}).brand)) || {}, b = b0.only === 'clients' && !asClient && !onClientPage() ? {} : b0, hex = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : '');
   const lum = h => { const n = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))); return 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2]; };
   const con = (x, y) => (Math.max(lum(x), lum(y)) + 0.05) / (Math.min(lum(x), lum(y)) + 0.05), set = (k, v) => (v ? st.setProperty(k, v) : st.removeProperty(k));
   const bg = hex(b.bg), sf = hex(b.surface), ink = hex(b.ink), ac = hex(b.accent);
+  // A studio's own page colors: client pages drop the see-through cards and light buttons of the look, which only suit the look's own colors.
+  { const r = document.documentElement; if (onClientPage() && (bg || sf || ink)) r.dataset.branded = '1'; else delete r.dataset.branded; if (ac && (asClient || onClientPage())) { set('--hero', ac); set('--hero-ink', lum(ac) > 0.4 ? '#111111' : '#ffffff'); set('--hero-muted', lum(ac) > 0.4 ? 'rgba(17,17,17,.72)' : 'rgba(255,255,255,.8)'); } else ['--hero', '--hero-ink', '--hero-muted'].forEach(k => st.removeProperty(k)); }
   ['--bg', '--surface', '--ink', '--ink-2', '--muted', '--accent', '--btn-bg', '--accent-ink', '--accent-text', '--accent-soft', '--surface-2', '--font-display', '--font-body'].forEach(k => st.removeProperty(k));
   const css = getComputedStyle(document.documentElement), theme = k => { const v = css.getPropertyValue(k).trim(); return hex(v) || '#ffffff'; };
   set('--bg', bg); set('--surface', sf); if (bg || sf) set('--surface-2', `color-mix(in srgb, ${ink || theme('--ink')} 7%, ${sf || bg})`);
@@ -83,17 +131,33 @@ function applyBrand() {
   let link = document.getElementById('brand-fonts'); const href = web.length ? 'https://fonts.googleapis.com/css2?' + web.filter((f, i) => web.indexOf(f) === i).map(f => 'family=' + f.replace(/ /g, '+') + ':wght@400;600;700').join('&') + '&display=swap' : '';
   if (href) { if (!link) { link = document.createElement('link'); link.id = 'brand-fonts'; link.rel = 'stylesheet'; document.head.appendChild(link); } if (link.getAttribute('href') !== href) link.setAttribute('href', href); } else if (link) link.remove();
 }
+/* The client side's colors and fonts as one line of CSS, for previews drawn inside the CRM. Empty when client pages look the same as the CRM.
+   It dresses the page as a client sees it for an instant, reads every design value, and puts the page back; nothing is drawn in between. */
+const CV = { key: '', css: '' };
+function clientVars() {
+  if (typeof document === 'undefined' || onClientPage()) return ''; const st = S.settings.studio || {}, b = (S.settings.custom || {}).brand || {}, look = lookFix(clientLook()); if (lookFix(st.look) === look && b.only !== 'clients') return '';
+  const key = JSON.stringify([st.look, look, b]); if (CV.key === key) return CV.css; const root = document.documentElement, was = ['data-theme', 'data-mode', 'style'].map(k => [k, root.getAttribute(k)]), names = new Set();
+  for (const sh of document.styleSheets) { let rs = null; try { rs = sh.cssRules; } catch (e) { continue; } for (const x of rs || []) if (x.style && /^(:root|html)/.test(x.selectorText || '')) for (let i = 0; i < x.style.length; i++) if (x.style[i].startsWith('--')) names.add(x.style[i]); }
+  ['--accent-ink', '--accent-text', '--accent-soft'].forEach(n => names.add(n));
+  try { setLook(look); applyBrand(true); const cs = getComputedStyle(root); CV.css = Array.from(names).map(n => [n, cs.getPropertyValue(n).trim()]).filter(x => x[1]).map(x => x[0] + ':' + x[1]).join(';') + ';background:' + (cs.getPropertyValue('--bg').trim() || '#fff') + ';color:' + cs.getPropertyValue('--ink').trim() + ';color-scheme:' + (lookDark(look || 'prism') ? 'dark' : 'light'); }
+  finally { was.forEach(([k, v]) => (v == null ? root.removeAttribute(k) : root.setAttribute(k, v))); }
+  CV.key = key; if (lookOf(look).id !== lookOf(st.look).id) { let l = document.getElementById('client-look-fonts'); if (!l) { l = document.createElement('link'); l.id = 'client-look-fonts'; l.rel = 'stylesheet'; document.head.appendChild(l); } l.href = 'https://fonts.googleapis.com/css2?' + lookOf(look).fonts + '&display=swap'; }
+  return CV.css;
+}
 // Neon comes dark or light. The light one is saved as 'prism-light' so it travels everywhere a theme does (client pages too).
 // Every look comes on a light or a dark background. The saved name carries it: 'prism' is dark and 'prism-light' light;
 // 'editorial' and 'trail' are light and 'editorial-dark' and 'trail-dark' dark. Black Tie (the old 'noir') is now Cover Story, dark.
 const lookFix = id => (id === 'noir' ? 'editorial-dark' : String(id || '')), lookBase = id => lookFix(id).replace(/-(light|dark)$/, ''), lookDark = id => { id = lookFix(id); return id === 'prism' || /-dark$/.test(id); };
 const lookId = (base, dark) => (base === 'prism' ? (dark ? 'prism' : 'prism-light') : dark ? base + '-dark' : base);
 const lookOf = id => LOOKS.find(l => l.id === lookBase(id)) || LOOKS[0];
-function applyLook(id) {
-  if (typeof document === 'undefined') return;
+function setLook(id) {
   id = lookFix(id); const look = lookOf(id), root = document.documentElement, theme = id === 'prism-light' ? id : look.id === LOOKS[0].id ? '' : look.id;
   if (look.id !== 'prism' && lookDark(id)) root.setAttribute('data-mode', 'dark'); else root.removeAttribute('data-mode');
   if (!theme) root.removeAttribute('data-theme'); else if (root.getAttribute('data-theme') !== theme) root.setAttribute('data-theme', theme);
+  return [look, theme];
+}
+function applyLook(id) {
+  if (typeof document === 'undefined') return; const [look, theme] = setLook(id);
   const href = 'https://fonts.googleapis.com/css2?' + look.fonts + '&display=swap'; let link = document.getElementById('look-fonts');
   if (!link) { link = document.createElement('link'); link.id = 'look-fonts'; link.rel = 'stylesheet'; document.head.appendChild(link); }
   if (link.getAttribute('href') !== href) link.setAttribute('href', href);
@@ -122,7 +186,7 @@ const csvCell = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' 
 const toCSV = rows => rows.map(r => r.map(csvCell).join(',')).join('\n');
 
 /* ---------- state ---------- */
-const KEYS = ['settings', 'contacts', 'projects', 'invoices', 'contracts', 'proposals', 'forms', 'formSends', 'emailTpls', 'contractTpls', 'planTpls', 'packages', 'addons', 'workflows', 'runs', 'tasks', 'messages', 'appts', 'expenses', 'time', 'texts', 'hub', 'subscribers', 'campaigns', 'agreements', 'orders'];
+const KEYS = ['settings', 'contacts', 'projects', 'invoices', 'contracts', 'proposals', 'forms', 'formSends', 'emailTpls', 'contractTpls', 'planTpls', 'packages', 'addons', 'workflows', 'runs', 'tasks', 'messages', 'appts', 'expenses', 'time', 'texts', 'hub', 'subscribers', 'campaigns', 'agreements', 'orders', 'autolog'];
 let S = {};
 /* True when this code runs in the hosted app (a real server keeps the data and runs automations). */
 const HOSTED = typeof window !== 'undefined' && !!window.__HOSTED__;
@@ -195,9 +259,29 @@ const contactOf = p => contact(p.contactId) || { name: 'Unknown', email: '' };
 const stage = id => S.settings.stages.find(s => s.id === id) || S.settings.stages[0];
 const stageIdx = id => S.settings.stages.findIndex(s => s.id === id);
 const stagesOn = () => S.settings.stages.filter(s => !s.off);   // the steps this studio uses, in order
+// The choices ticked in one form answer (the same function is in forms.js, for the public form page).
+function optPicks(v, opts) { let s = String(v == null ? '' : v); const out = [], l = (opts || []).map(String).filter(Boolean).sort((a, b) => b.length - a.length); while (s) { const hit = l.find(o => s === o || s.startsWith(o + ', ')); if (hit) { out.push(hit); s = s.slice(hit.length + 2); } else { const i = s.indexOf(', '); if (i < 0) { out.push(s); s = ''; } else { if (i) out.push(s.slice(0, i)); s = s.slice(i + 2); } } } return out; }
 const signersOf = c => (c.signers && c.signers.length ? c.signers : null);
-const pkg = id => S.packages.find(x => x.id === id);
+// An offer can have a price now and an amount every month after that ("monthly"). pkgMoney says both in one line.
+const pkgMonthly = k => Math.max(0, Number(k && k.monthly) || 0), pkgMoney = k => money(k.price) + (pkgMonthly(k) ? ', then ' + money(pkgMonthly(k)) + ' a month' : '');
+const pkg = id => S.packages.find(x => x.id === id) || (/^cx/.test(id || '') ? S.proposals.flatMap(q => q.custom || []).find(x => x.id === id) : undefined);   // cx…: a price made for one proposal (from form answers), kept on that proposal
+const pkgLines = k => { const d = String((k && k.desc) || '').trim(); return (/\n/.test(d) ? d.split('\n') : k && k.own ? [d] : d.split(/,\s+/)).map(x => x.replace(/^[-•]\s*/, '').trim()).filter(Boolean); };
+const pkgFlat = k => pkgLines(k).join(', ');
 const coupleName = c => c.partnerName ? `${first(c.name)} & ${first(c.partnerName)}` : c.name;
+/* What a lead or project is called on every screen. A name the owner typed (or that came over from another CRM) is shown as it is.
+   A name Elevate made from the contact is drawn the way the business chose (S.settings.naming), so changing that choice, or fixing a
+   contact's name, changes every card at once and nothing has to be renamed. */
+const NAMINGS = [['', 'The names: Mark & Emily'], ['event', "The names and the event: Mark & Emily's Wedding"], ['person', 'The main contact: Mark Ellis']];
+function projAuto(p, c) {
+  if (p.nameOwn) return false; const low = s => String(s || '').toLowerCase().trim(), t = low(p.type); let n = low(p.name); if (!n) return true; if (t && n.endsWith(' ' + t)) n = n.slice(0, -t.length).trim();
+  const own = new Set((low(c.name) + ' ' + low(c.partnerName) + ' & and').split(/\s+/)); return n.split(/\s+/).every(w => own.has(w));
+}
+function projLabel(p) {
+  if (!p) return ''; const c = contactOf(p), n = String(p.name || '').trim(); if (!c.name || c.name === 'Unknown') return n || 'Unknown'; if (!projAuto(p, c)) return n;
+  const k = S.settings.naming || '', pair = coupleName(c), t = String(p.type || ''); if (k === 'person') return c.name; return k === 'event' && t && t !== 'Event' ? `${pair}'s ${t}` : pair;
+}
+// The contact, when the name on the card is not already theirs (a planner, a parent, a business).
+const projWho = p => { const c = contactOf(p), l = projLabel(p).toLowerCase(); return c.name && c.name !== 'Unknown' && !l.includes(first(c.name).toLowerCase()) ? c.name : ''; };
 const activeProjects = () => S.projects.filter(p => p.status === 'active');
 
 /* ---------- capabilities + storage ---------- */
@@ -272,3 +356,6 @@ function gcalLink(title, startLocal, endLocal, desc, loc) {
   const q = new URLSearchParams({ action: 'TEMPLATE', text: title, dates, details: desc || '', location: loc || '' });
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
+
+// Pressing anywhere on a date or time opens its calendar, not only the small icon at the end.
+if (typeof document !== 'undefined') document.addEventListener('click', e => { const i = e.target; if (i && i.matches && i.matches('input[type=date],input[type=datetime-local],input[type=time],input[type=month]') && !i.readOnly && !i.disabled && i.showPicker) try { i.showPicker(); } catch (x) { /* the browser opens it its own way */ } });
